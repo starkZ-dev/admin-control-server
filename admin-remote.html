@@ -790,9 +790,6 @@ body::before {
   min-height: 38px;
 }
 
-/* Tools panel: App Launcher row */
-#tool-apps { width: 100%; }
-
 /* ── Mobile ── */
 @media (max-width: 700px) {
   #hd { height: 42px; padding: 0 8px; gap: 6px; }
@@ -859,6 +856,9 @@ body::before {
     <button class="tb-btn" id="tb-auto-click" title="Click a button by its text">
       🖱 CLICK
     </button>
+    <button class="tb-btn purple" id="tb-apps" title="Open App Launcher">
+      📱 APPS
+    </button>
     <button class="tb-btn purple" id="tb-tools">
       <svg viewBox="0 0 24 24" fill="none"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.77 3.77z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       Tools
@@ -899,7 +899,6 @@ body::before {
     <h3>⚙ Device Tools</h3>
     <button class="tool-btn" id="tool-unlock">🔓 Unlock Phone</button>
     <button class="tool-btn" id="tool-verify">✓ Confirm / Verify</button>
-    <button class="tool-btn" id="tool-apps">📱 App Launcher</button>
     <div class="tool-row">
       <button class="tool-btn" id="tool-learn">◐ Start Learning</button>
       <button class="tool-btn danger" id="tool-stoplearn">■ Stop &amp; Save</button>
@@ -1991,8 +1990,8 @@ document.getElementById('tool-verify').addEventListener('click', () => { sendMsg
 document.getElementById('tool-learn').addEventListener('click', () => { sendMsg({ type:'learn_unlock' }); document.getElementById('tools-result').textContent = 'Learning started…'; });
 document.getElementById('tool-stoplearn').addEventListener('click', () => { sendMsg({ type:'stop_learn' }); document.getElementById('tools-result').textContent = 'Stopping…'; });
 
-// App Launcher — opened from the Tools panel.
-document.getElementById('tool-apps').addEventListener('click', () => {
+// App Launcher — top-level toolbar button, alongside Privacy and CLICK.
+document.getElementById('tb-apps').addEventListener('click', () => {
   closeAllPanels();
   openPanel('panel-apps');
   // Fetch on first open; subsequent updates are user-triggered by Refresh.
