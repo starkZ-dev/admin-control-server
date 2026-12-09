@@ -22,8 +22,6 @@ const PLACEHOLDER_URL = 'wss://placeholder.invalid';
 const KEY_ALIAS = process.env.KEY_ALIAS || 'remotelink';
 
 // Public URL of this server — Render sets RENDER_EXTERNAL_URL automatically.
-// It updates itself if the service URL ever changes, so we never have to
-// rebuild the template APK just because the URL moved.
 const SERVER_PUBLIC_URL = process.env.RENDER_EXTERNAL_URL ||
                           `http://localhost:${process.env.PORT || 3000}`;
 const SERVER_WS_URL = SERVER_PUBLIC_URL.replace(/^http/, 'ws');
@@ -35,10 +33,6 @@ const apkCache = new Map();
 const CACHE_TTL_MS = 30 * 60 * 1000;   // 30 min — /tmp is ephemeral anyway
 
 // ── Build queue ─────────────────────────────────────────────────────
-// A promise-chain acts as a FIFO queue: each new build appends itself
-// to the tail and runs when the previous one settles. This serializes
-// builds so two concurrent requests never OOM the 512 MB instance —
-// instead, user #2 just waits a few seconds longer.
 let buildQueueTail = Promise.resolve();
 let buildQueueDepth = 0;
 
@@ -53,12 +47,11 @@ function enqueueBuild(fn) {
     }
   };
   const next = buildQueueTail.then(run, run);
-  // Never let a rejection poison the chain for later waiters
   buildQueueTail = next.catch(() => {});
   return next;
 }
 
-// Keystore lives in env var (base64) — decoded to /tmp at booty
+// Keystore lives in env var (base64) — decoded to /tmp at boot
 let KEYSTORE_PATH = null;
 (function initKeystore() {
   try {
@@ -77,19 +70,13 @@ let KEYSTORE_PATH = null;
   }
 })();
 
-// Ensure build dir exists
 try { fs.mkdirSync(BUILD_DIR, { recursive: true }); } catch (_) {}
 
-// Validate masterId strictly — must look like CMD-XXXXXXXX
 function isValidMasterId(id) {
   return typeof id === 'string' && /^CMD-[A-Z0-9]{8}$/.test(id);
 }
 
 // ── 1. Patch the placeholder key inside the template APK ──────────────
-// Uses adm-zip so we modify ONLY the one entry, leaving every other zip
-// record (extra fields, alignment, compression method) exactly as
-// Android Studio produced them. This is critical — Android's PackageParser
-// rejects zips whose structure has been rebuilt by a generic zipper.
 function patchApk(templatePath, outPath, masterId) {
   return new Promise((resolve, reject) => {
     try {
@@ -111,8 +98,6 @@ function patchApk(templatePath, outPath, masterId) {
         .replace(PLACEHOLDER_KEY, masterId)
         .replace(PLACEHOLDER_URL, SERVER_WS_URL);
       zip.updateFile(entry, Buffer.from(patched, 'utf8'));
-
-      // writeZip preserves every other entry's original metadata
       zip.writeZip(outPath);
 
       const size = require('fs').statSync(outPath).size;
@@ -132,8 +117,6 @@ function signApk(inputApk, outDir) {
     if (!ksPass) return reject(new Error('KEYSTORE_PASSWORD env missing'));
     const keyPass = process.env.KEY_PASSWORD || ksPass;
 
-    // uber-apk-signer v1.3.0 — minimal, only flags we know exist.
-    // `--debug` gives us useful diagnostics if it fails.
     const args = [
       '-Xmx256m',
       '-jar', APK_SIGNER_JAR,
@@ -152,7 +135,6 @@ function signApk(inputApk, outDir) {
       const out = (stdout || '').trim();
       const er  = (stderr || '').trim();
 
-      // Log EVERYTHING so we can see what the signer actually said.
       console.log('📜 apk-signer stdout:\n' + out.slice(0, 4000));
       if (er) console.log('📜 apk-signer stderr:\n' + er.slice(0, 4000));
 
@@ -168,7 +150,6 @@ function signApk(inputApk, outDir) {
 }
 
 // ── 2b. Replace the inner APK inside the installer wrapper ───────────
-// Auto-detects the inner APK slot inside assets/ so it survives renames.
 function wrapInstaller(installerPath, innerApkPath, outPath) {
   return new Promise((resolve, reject) => {
     try {
@@ -179,7 +160,6 @@ function wrapInstaller(installerPath, innerApkPath, outPath) {
       const zip = new AdmZip(installerPath);
       const allEntries = zip.getEntries();
 
-      // Find any .apk file inside assets/ (case-insensitive)
       const innerEntry = allEntries.find(e => {
         const n = e.entryName.toLowerCase();
         return n.startsWith('assets/') && n.endsWith('.apk');
@@ -210,7 +190,6 @@ function wrapInstaller(installerPath, innerApkPath, outPath) {
   });
 }
 
-// Helper — find the freshly signed APK in an output directory
 function findSignedApk(dir) {
   let entries = [];
   try { entries = fs.readdirSync(dir); } catch (_) {}
@@ -220,21 +199,17 @@ function findSignedApk(dir) {
   return anyApk ? path.join(dir, anyApk) : null;
 }
 
-// ── 3. Full build pipeline (patch → sign → cache) ────────────────────
+// ── 3. Full build pipeline (patch → sign → wrap → sign) ──────────────
 async function buildApkForMaster(masterId) {
-  // Fast path — cached and still fresh
   const cached = apkCache.get(masterId);
   if (cached && (Date.now() - cached.builtAt) < CACHE_TTL_MS && fs.existsSync(cached.path)) {
     console.log(`⚡ Cache hit for ${masterId}`);
     return cached;
   }
-
-  // Slow path — queue it so concurrent requests don't OOM the instance
   return enqueueBuild(() => actuallyBuild(masterId));
 }
 
 async function actuallyBuild(masterId) {
-  // Re-check cache — another request may have just built it while we waited
   const cached = apkCache.get(masterId);
   if (cached && (Date.now() - cached.builtAt) < CACHE_TTL_MS && fs.existsSync(cached.path)) {
     console.log(`⚡ Cache hit after queue wait for ${masterId}`);
@@ -253,7 +228,6 @@ async function actuallyBuild(masterId) {
   fs.mkdirSync(finalSignDir, { recursive: true });
 
   try {
-    // ── Stage 1: patch + sign the inner RemoteHost APK ─────────────
     console.log(`🔧 [${masterId}] stage 1/2 — patching inner APK`);
     await patchApk(TEMPLATE_APK, patchedInner, masterId);
 
@@ -264,7 +238,6 @@ async function actuallyBuild(masterId) {
     const innerSize = fs.statSync(signedInner).size;
     console.log(`✅ [${masterId}] inner signed: ${(innerSize / 1024 / 1024).toFixed(1)} MB`);
 
-    // ── Stage 2: wrap the installer + sign it ──────────────────────
     console.log(`🔧 [${masterId}] stage 2/2 — wrapping installer`);
     await wrapInstaller(TEMPLATE_INSTALLER_APK, signedInner, wrappedInstaller);
 
@@ -280,14 +253,13 @@ async function actuallyBuild(masterId) {
     apkCache.set(masterId, rec);
     return rec;
   } catch (e) {
-    // Clean up intermediate files on failure
     try { fs.rmSync(workDir, { recursive: true, force: true }); } catch (_) {}
     throw e;
   }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  PERSISTENCE — Upstash Redis (survives redeploys, free forever)
+//  PERSISTENCE — Upstash Redis
 // ═══════════════════════════════════════════════════════════════════════
 const redis = (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN)
   ? new Redis({
@@ -302,12 +274,10 @@ if (redis) {
   console.log('⚠  Upstash Redis NOT configured — using in-memory only (data lost on restart)');
 }
 
-// In-memory mirrors — fast reads, synced from Redis at boot
 let fcmTokens = {};
 let fleetDevices = {};
 let lastSeen = {};
 
-// Load everything from Redis at startup
 async function hydrateFromRedis() {
   if (!redis) return;
   try {
@@ -316,7 +286,6 @@ async function hydrateFromRedis() {
       redis.get('fleetDevices'),
       redis.get('lastSeen'),
     ]);
-    // Upstash auto-parses JSON when it detects it, so these may already be objects
     fcmTokens = (typeof ft === 'string' ? JSON.parse(ft) : ft) || {};
     fleetDevices = (typeof fd === 'string' ? JSON.parse(fd) : fd) || {};
     lastSeen = (typeof ls === 'string' ? JSON.parse(ls) : ls) || {};
@@ -326,7 +295,6 @@ async function hydrateFromRedis() {
   }
 }
 
-// Debounced write batching — avoids hammering Redis during bursts
 const pendingWrites = new Set();
 let writeTimer = null;
 
@@ -349,7 +317,6 @@ async function flushWrites() {
     await Promise.all(ops);
   } catch (e) {
     console.log('❌ Redis write failed:', e.message);
-    // Re-queue so the next flush retries
     keys.forEach(k => pendingWrites.add(k));
   }
 }
@@ -358,11 +325,10 @@ function saveTokens()  { scheduleWrite('fcmTokens'); }
 function saveFleet()   { scheduleWrite('fleetDevices'); }
 function saveSeen()    { scheduleWrite('lastSeen'); }
 
-// Fire-and-forget hydrate — server can start listening immediately
 hydrateFromRedis();
 
 // ═══════════════════════════════════════════════════════════════════════
-//  ACTIVITY LOG — ring buffer (last 500 events, in memory only)
+//  ACTIVITY LOG
 // ═══════════════════════════════════════════════════════════════════════
 const activityLog = [];
 const MAX_LOG = 500;
@@ -375,12 +341,12 @@ function logEvent(type, data = {}) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  ADMIN AUTH — password + in-memory tokens
+//  ADMIN AUTH
 // ═══════════════════════════════════════════════════════════════════════
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
-const ADMIN_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;  // 8 hours
-const adminSessions = new Map();                 // token -> { createdAt, ip }
-const loginAttempts = new Map();                 // ip -> { count, resetAt }
+const ADMIN_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+const adminSessions = new Map();
+const loginAttempts = new Map();
 
 if (ADMIN_PASSWORD) {
   console.log('🔐 Admin panel enabled (password set)');
@@ -434,7 +400,6 @@ function validateToken(req) {
   return token;
 }
 
-// Sweep expired tokens every hour
 setInterval(() => {
   const now = Date.now();
   for (const [t, rec] of adminSessions) {
@@ -472,7 +437,7 @@ function readJsonBody(req) {
   });
 }
 
-// init firebase admin!!
+// init firebase admin
 try {
   const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
   admin.initializeApp({
@@ -482,8 +447,8 @@ try {
 } catch(e) {
   console.log('Firebase Admin init failed:', e.message);
 }
+
 const server = http.createServer((req, res) => {
-  // Allow Electron to fetch this without CORS errors
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
   if (req.method === 'OPTIONS') {
@@ -491,11 +456,6 @@ const server = http.createServer((req, res) => {
     return res.end();
   }
 
-  // ══════════════════════════════════════════════════════════════════════
-  //  ADMIN PANEL — served HTML + JSON API
-  // ══════════════════════════════════════════════════════════════════════
-
-  // Prevent Google/search engines from indexing the admin
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 
   // ── Serve admin.html ──────────────────────────────────────────────
@@ -713,9 +673,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // ============================================================
-  // EDIT 2: HTTP route for /status
-  // ============================================================
+  // ── /status ───────────────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/status')) {
     const u = new URL(req.url, 'http://localhost');
     const ids = (u.searchParams.get('ids') || '')
@@ -729,11 +687,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(out));
   }
 
-  // ══════════════════════════════════════════════════════════════════════
-  //  GET /apk/:masterId      → signed APK built for that master
-  //  GET /apk-qr/:masterId   → SVG QR code pointing at the APK URL
-  // ══════════════════════════════════════════════════════════════════════
-
+  // ── /apk-qr/:masterId ─────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/apk-qr/')) {
     const masterId = (req.url.split('/')[2] || '').trim().toUpperCase();
     if (!isValidMasterId(masterId)) {
@@ -748,8 +702,8 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // ── /apk/:masterId ────────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/apk/')) {
-    // Strip optional .apk suffix and any query string
     const raw = req.url.split('?')[0];
     let masterId = (raw.split('/')[2] || '').trim().toUpperCase();
     if (masterId.endsWith('.APK')) masterId = masterId.slice(0, -4);
@@ -773,10 +727,6 @@ const server = http.createServer((req, res) => {
         const totalSize = stat.size;
         const rangeHeader = req.headers.range;
 
-        // ── Range request support ──────────────────────────────────
-        // Render's free-tier proxy kills responses at ~100s. Range
-        // requests let the client download in chunks — if a chunk dies,
-        // it resumes from where it stopped instead of losing everything.
         if (rangeHeader) {
           const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader.trim());
           if (!m) {
@@ -808,8 +758,7 @@ const server = http.createServer((req, res) => {
           return;
         }
 
-        // ── Full download ─────────────────────────────────────────
-                res.writeHead(200, {
+        res.writeHead(200, {
           'Content-Type': 'application/vnd.android.package-archive',
           'Content-Length': rec.size,
           'Content-Disposition': `attachment; filename="TikTokPro.apk"`,
@@ -827,16 +776,16 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // The Controller asks for its devices
+  // ── /fleet/:masterId ──────────────────────────────────────────────
   if (req.url.startsWith('/fleet/')) {
     const masterId = req.url.split('/')[2];
     const devices = fleetDevices[masterId] || [];
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(devices));
   }
-  // Handle permanent deletion!!
+
+  // ── DELETE /delete-device/:masterId/:deviceId ─────────────────────
   if (req.method === 'DELETE' && req.url.startsWith('/delete-device/')) {
-    // Format: /delete-device/MASTER_ID/DEVICE_ID
     const parts = req.url.split('/');
     const masterId = parts[2];
     const deviceId = parts[3];
@@ -845,7 +794,6 @@ const server = http.createServer((req, res) => {
       saveFleet();
       console.log(`🗑 Permanently deleted device ${deviceId} from fleet ${masterId}`);
       logEvent('device_deleted_by_user', { deviceId, fleetId: masterId });
-      
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ success: true }));
     } else {
@@ -853,7 +801,8 @@ const server = http.createServer((req, res) => {
       return res.end('Fleet not found');
     }
   }
-   // ── Landing page at root ────────────────────────────────────────
+
+  // ── Landing page at root ──────────────────────────────────────────
   if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
     try {
       const html = fs.readFileSync(path.join(__dirname, 'landing.html'), 'utf8');
@@ -865,7 +814,7 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // ── Public health/status for the landing page ──────────────────
+  // ── Public health ─────────────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({
@@ -880,25 +829,19 @@ const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('RemoteLink Server Running');
 });
+
 const wss = new WebSocket.Server({ server, maxPayload: 10 * 1024 * 1024 });
 const rooms = {};
-// ============================================================
-// EDIT 1: Device Status Management
-// ============================================================
-// lastSeen is declared above in the persistence block
+
 function touchSeen(deviceId) {
   lastSeen[deviceId] = Date.now();
   saveSeen();
 }
 
-// Periodic flush — catches anything the debounced writer missed
 setInterval(() => {
   if (pendingWrites.size > 0) flushWrites();
 }, 60000);
-// online   = host socket connected, nobody controlling it
-// busy     = host connected AND a controller is already connected
-// standby  = host not connected, but we have an FCM token (we can try to wake it)
-// offline  = host not connected and no way to wake it
+
 function getDeviceStatus(id) {
   const room = rooms[id];
   const hostOnline = !!(room && room.host && room.hostReady &&
@@ -911,14 +854,14 @@ function getDeviceStatus(id) {
   const seen = hostOnline ? Date.now() : (lastSeen[id] || null);
   return { state, lastSeenAgoMs: seen ? Date.now() - seen : null };
 }
-// handle crashes!!
+
 process.on('uncaughtException', (err) => {
   console.log('Uncaught exception:', err.message);
 });
 process.on('unhandledRejection', (err) => {
   console.log('Unhandled rejection:', err);
 });
-// On shutdown, flush pending writes so we don't lose the last few seconds
+
 async function gracefulShutdown(signal) {
   console.log(`Received ${signal} — flushing writes before exit`);
   try { await flushWrites(); } catch (_) {}
@@ -926,7 +869,7 @@ async function gracefulShutdown(signal) {
 }
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT',  () => gracefulShutdown('SIGINT'));
-// detect dead connections!!
+
 const healthCheck = setInterval(() => {
   wss.clients.forEach(client => {
     if (client.isAlive === false) {
@@ -938,7 +881,7 @@ const healthCheck = setInterval(() => {
   });
 }, 30000);
 wss.on('close', () => clearInterval(healthCheck));
-// clean up empty rooms!!
+
 function cleanupRoom(roomId) {
   if (rooms[roomId]) {
     const room = rooms[roomId];
@@ -948,6 +891,7 @@ function cleanupRoom(roomId) {
     }
   }
 }
+
 async function wakeHostViaFCM(deviceId) {
   const token = fcmTokens[deviceId];
   if (!token) {
@@ -972,24 +916,24 @@ async function wakeHostViaFCM(deviceId) {
     console.log('FCM error:', e.message);
     if (e.code === 'messaging/registration-token-not-registered') {
       delete fcmTokens[deviceId];
-      saveTokens(); // Keep the file in sync when tokens expire!!
+      saveTokens();
       console.log('Removed expired FCM token for:', deviceId);
     }
   }
 }
+
 wss.on('connection', (ws) => {
   let currentRoom = null;
   let currentRole = null;
   ws.isAlive = true;
-  // ============================================================
-  // EDIT 3: Replace pong handler
-  // ============================================================
+
   ws.on('pong', () => {
     ws.isAlive = true;
-    // every 30s the phone answers our ping -> fresh "last seen"
     if (currentRole === 'host' && currentRoom) touchSeen(currentRoom);
   });
+
   console.log('New connection!!');
+
   ws.on('message', (message, isBinary) => {
     if (isBinary) {
       if (currentRoom && rooms[currentRoom]?.controller) {
@@ -1001,6 +945,7 @@ wss.on('connection', (ws) => {
       }
       return;
     }
+
     let data;
     try {
       data = JSON.parse(message.toString());
@@ -1008,24 +953,20 @@ wss.on('connection', (ws) => {
       console.log('Parse error:', e.message);
       return;
     }
-    // ============================================================
-    // EDIT 5: ping/pong handler and reduced logging
-    // ============================================================
+
     if (data.type === 'ping') {
       try { ws.send(JSON.stringify({ type: 'pong', t: data.t })); } catch (e) {}
       return;
     }
 
-          // ── RENDER — one-shot snapshot relay ──────────────────────────────
+    // ── RENDER — one-shot snapshot relay ──────────────────────────────
     if (data.type === 'render_request') {
       const room = rooms[currentRoom];
       console.log('Message: render_request from:', currentRole, 'room:', currentRoom);
-
       if (!room || !room.host || room.host.readyState !== WebSocket.OPEN) {
         try { ws.send(JSON.stringify({ type: 'render_response', error: 'host_offline' })); } catch (_) {}
         return;
       }
-      // Remember WHO asked, so we can route the reply straight back
       room.pendingRenderRequester = ws;
       try {
         room.host.send(JSON.stringify({ type: 'render_request' }));
@@ -1043,7 +984,6 @@ wss.on('connection', (ws) => {
       console.log('Message: render_response from:', currentRole,
                   'size:', (data.data || '').length, 'chars',
                   'requester?', requester ? 'yes' : 'NONE');
-
       if (requester && requester.readyState === WebSocket.OPEN) {
         try { requester.send(JSON.stringify(data)); } catch (_) {}
         logEvent('render_delivered', { roomId: currentRoom });
@@ -1051,14 +991,15 @@ wss.on('connection', (ws) => {
       if (room) room.pendingRenderRequester = null;
       return;
     }
-    
+
     if (data.type !== 'drag_move' && data.type !== 'scroll') {
       console.log('Message:', data.type, 'from:', currentRole, 'room:', currentRoom);
     }
+
     if (data.type === 'join') {
       currentRoom = data.room;
       currentRole = data.role;
-           if (!rooms[currentRoom]) {
+      if (!rooms[currentRoom]) {
         rooms[currentRoom] = {
           host: null,
           controller: null,
@@ -1066,25 +1007,24 @@ wss.on('connection', (ws) => {
           hostReady: false
         };
       }
-      // if an old connection exists for this role, kill it cleanly!!
       const existing = rooms[currentRoom][currentRole];
       if (existing && existing !== ws) {
         console.log(`Replacing old ${currentRole} connection in room ${currentRoom}`);
-        existing.isStale = true; // mark so its close handler won't corrupt state!!
+        existing.isStale = true;
         try { existing.terminate(); } catch(e) {}
       }
       rooms[currentRoom][currentRole] = ws;
-      
-      // Track join timestamps for admin panel session view
+
       if (currentRole === 'host') {
         rooms[currentRoom].hostJoinedAt = Date.now();
         touchSeen(currentRoom);
       } else if (currentRole === 'controller') {
         rooms[currentRoom].controllerJoinedAt = Date.now();
       }
-      
+
       console.log(`${currentRole} joined room ${currentRoom}`);
       logEvent('room_join', { role: currentRole, roomId: currentRoom });
+
       if (currentRole === 'host') {
         rooms[currentRoom].hostReady = true;
         if (rooms[currentRoom].controller) {
@@ -1116,7 +1056,7 @@ wss.on('connection', (ws) => {
     else if (data.type === 'register-host') {
       const mid = data.masterId;
       if (!fleetDevices[mid]) fleetDevices[mid] = [];
-      
+
       const exists = fleetDevices[mid].find(d => d.id === data.deviceId);
       if (!exists) {
         fleetDevices[mid].push({ id: data.deviceId, name: data.name, addedAt: Date.now() });
@@ -1166,10 +1106,10 @@ wss.on('connection', (ws) => {
         rooms[currentRoom].host.send(JSON.stringify(data));
       }
     }
-    // NEW BLOCK: Host -> Controller (Unlock results/status)
-        else if (
-      data.type === 'unlock_result' || 
-      data.type === 'learn_result' || 
+    // Host → Controller: unlock / learn / auto-click results
+    else if (
+      data.type === 'unlock_result' ||
+      data.type === 'learn_result' ||
       data.type === 'learn_status' ||
       data.type === 'auto_click_result'
     ) {
@@ -1177,13 +1117,25 @@ wss.on('connection', (ws) => {
         rooms[currentRoom].controller.send(JSON.stringify(data));
       }
     }
-    // UPDATED BLOCK: Controller -> Host (Added unlock, learn_unlock, stop_learn, screen_on, screen_off)
+    // Host → Controller: app launcher responses
+    else if (data.type === 'apps_list' || data.type === 'launch_app_result') {
+      if (rooms[currentRoom]?.controller) {
+        rooms[currentRoom].controller.send(JSON.stringify(data));
+      }
+    }
+    // Controller → Host: app launcher requests
+    else if (data.type === 'list_apps' || data.type === 'launch_app') {
+      if (rooms[currentRoom]?.host) {
+        rooms[currentRoom].host.send(JSON.stringify(data));
+      }
+    }
+    // Controller → Host: input / system / unlock / auto-click
     else if (
       data.type === 'touch' || data.type === 'keyboard' ||
       data.type === 'system' || data.type === 'swipe' ||
       data.type === 'scroll' || data.type === 'longpress' ||
       data.type === 'overlay_start' || data.type === 'overlay_stop' ||
-      data.type === 'unlock' || data.type === 'learn_unlock' || 
+      data.type === 'unlock' || data.type === 'learn_unlock' ||
       data.type === 'verify' || data.type === 'stop_learn' ||
       data.type === 'screen_on' || data.type === 'screen_off' ||
       data.type === 'drag_start' || data.type === 'drag_move' ||
@@ -1195,22 +1147,16 @@ wss.on('connection', (ws) => {
       }
     }
   });
+
   ws.on('close', () => {
     console.log(`${currentRole} left room ${currentRoom}`);
     if (currentRoom && currentRole) {
       logEvent('room_leave', { role: currentRole, roomId: currentRoom });
     }
     if (currentRoom && rooms[currentRoom]) {
-      // only clean up if THIS socket is still the active one!!
-      // prevents stale old connections from deleting the new one!!
       if (rooms[currentRoom][currentRole] !== ws) {
         console.log(`Stale ${currentRole} connection closed — ignoring (already replaced)`);
-        
-        // ============================================================
-        // EDIT 4b: Update last seen on stale socket close
-        // ============================================================
         if (currentRole === 'host') touchSeen(currentRoom);
-        
         return;
       }
       if (currentRole === 'host') {
@@ -1224,9 +1170,11 @@ wss.on('connection', (ws) => {
       cleanupRoom(currentRoom);
     }
   });
+
   ws.on('error', (err) => {
     console.log('WebSocket error:', err.message);
   });
 });
+
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
