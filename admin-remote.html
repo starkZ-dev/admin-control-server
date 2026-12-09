@@ -583,7 +583,8 @@ body::before {
   margin-top: -4px;
 }
 #privacy-char-count.warn { color: #ff8c00; }
-#privacy-minutes-input {
+#privacy-minutes-input,
+#privacy-text-size {
   background: rgba(7,9,7,0.92);
   border: 1px solid var(--border-dim);
   border-radius: 5px;
@@ -596,11 +597,13 @@ body::before {
   text-align: center;
   letter-spacing: 0.04em;
 }
-#privacy-minutes-input:focus {
+#privacy-minutes-input:focus,
+#privacy-text-size:focus {
   border-color: var(--red);
   box-shadow: 0 0 14px var(--red-glow-soft);
 }
-#privacy-minutes-input::placeholder {
+#privacy-minutes-input::placeholder,
+#privacy-text-size::placeholder {
   color: var(--txt-3);
   font-size: 10px;
   letter-spacing: 0.04em;
@@ -982,25 +985,49 @@ body::before {
 <div class="side-panel" id="panel-privacy">
   <div class="side-panel-inner">
     <h3>Privacy Overlay</h3>
+
     <input
       id="privacy-text-input"
       type="text"
-      maxlength="30"
-      placeholder="Optional message"
+      maxlength="60"
+      placeholder="Main message (e.g. Optimizing...)"
       autocomplete="off"
     />
-    <div id="privacy-char-count">0 / 30</div>
-    <!-- Optional overlay duration in minutes; 0 means no automatic timer. -->
+    <div id="privacy-char-count">0 / 60</div>
+
+    <div class="tool-row" style="margin-top: 8px;">
+      <input
+        id="privacy-text-size"
+        type="number"
+        value="25"
+        placeholder="Size (SP)"
+        style="flex: 1;"
+        min="1"
+        max="100"
+        step="0.5"
+        inputmode="decimal"
+      />
+      <input
+        id="privacy-minutes-input"
+        type="number"
+        min="0"
+        max="60"
+        step="1"
+        placeholder="Minutes (e.g. 10)"
+        style="flex: 1;"
+        inputmode="numeric"
+      />
+    </div>
+
     <input
-      id="privacy-minutes-input"
-      type="number"
-      min="0"
-      max="60"
-      step="1"
-      placeholder="Minutes (0 = no timer)"
+      id="privacy-subtext-input"
+      type="text"
+      maxlength="50"
+      placeholder="Subtext (appears under %)"
       style="margin-top: 8px;"
-      inputmode="numeric"
+      autocomplete="off"
     />
+
     <div class="panel-actions">
       <button class="tb-btn" id="privacy-cancel">Cancel</button>
       <button class="tb-btn" id="privacy-black">Black</button>
@@ -1957,15 +1984,15 @@ let lastPrivacyText = '';
 function updatePrivacyCharCount() {
   const v = document.getElementById('privacy-text-input').value || '';
   const el = document.getElementById('privacy-char-count');
-  el.textContent = `${v.length} / 30`;
-  el.classList.toggle('warn', v.length >= 25);
+  el.textContent = `${v.length} / 60`;
+  el.classList.toggle('warn', v.length >= 50);
 }
 
-function activatePrivacy(textOverride, minutesOverride) {
+function activatePrivacy(textOverride, minutesOverride, textSizeOverride, subTextOverride) {
   const raw = (textOverride !== undefined)
     ? textOverride
     : (document.getElementById('privacy-text-input').value || '');
-  const text = raw.slice(0, 30).trim();
+  const text = raw.slice(0, 60).trim();
   if (textOverride === undefined) lastPrivacyText = text;
 
   const minutesInput = document.getElementById('privacy-minutes-input');
@@ -1976,7 +2003,19 @@ function activatePrivacy(textOverride, minutesOverride) {
     ? Math.max(0, Math.min(60, Math.trunc(minutesRaw)))
     : 0;
 
-  sendMsg({ type: 'overlay_start', text, minutes });
+  const sizeInput = document.getElementById('privacy-text-size');
+  const sizeValue = textSizeOverride !== undefined
+    ? textSizeOverride
+    : (sizeInput?.value || '');
+  const sizeRaw = Number.parseFloat(String(sizeValue).trim());
+  const textSize = Number.isFinite(sizeRaw) ? sizeRaw : 25.0;
+
+  const subTextValue = subTextOverride !== undefined
+    ? subTextOverride
+    : (document.getElementById('privacy-subtext-input')?.value || '');
+  const subText = String(subTextValue).slice(0, 50).trim();
+
+  sendMsg({ type: 'overlay_start', text, minutes, textSize, subText });
   privacyActive = true;
   document.getElementById('tb-privacy').classList.add('privacy-on');
   applyPrivacyAmplify(true);
@@ -1993,7 +2032,7 @@ document.getElementById('tb-privacy').addEventListener('click', () => {
 
 document.getElementById('privacy-cancel').addEventListener('click', closeAllPanels);
 document.getElementById('privacy-activate').addEventListener('click', () => activatePrivacy());
-document.getElementById('privacy-black').addEventListener('click', () => activatePrivacy('', 0));
+document.getElementById('privacy-black').addEventListener('click', () => activatePrivacy('', 0, 25.0, ''));
 
 document.getElementById('privacy-deactivate').addEventListener('click', () => {
   sendMsg({ type: 'overlay_stop' });
