@@ -695,7 +695,6 @@ body::before {
 ::-webkit-scrollbar-track { background: #050805; }
 ::-webkit-scrollbar-thumb { background: var(--red-deep); }
 
-
 /* ─── App Launcher panel ─────────────────────────────────────── */
 #panel-apps .side-panel-inner { gap: 8px; }
 #apps-search {
@@ -1209,8 +1208,6 @@ function connect() {
         box.textContent = data.status
       }
     }
-    else if (data.type === 'apps_list') { handleAppsList(data); }
-    else if (data.type === 'launch_app_result') { handleLaunchResult(data); }
     else if (data.type === 'offer') {
       if (!pc) return;
       await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
@@ -1228,6 +1225,8 @@ function connect() {
     else if (data.type === 'pong') { ctrlRtt = Date.now() - data.t; }
     else if (data.type === 'render_response') { handleRenderResponse(data); }
     else if (data.type === 'auto_click_result') { handleAutoClickResult(data); }
+    else if (data.type === 'apps_list') { handleAppsList(data); }
+    else if (data.type === 'launch_app_result') { handleLaunchResult(data); }
     else if (data.type === 'peer-left') { disconnect('Host disconnected'); }
   };
 
@@ -1437,14 +1436,21 @@ wrap.addEventListener('gesturestart', e => e.preventDefault());
 
 // Physical keyboard shortcuts
 document.addEventListener('keydown', e => {
-  if (e.target === document.getElementById('kb-input')) return;
-  if (e.target === document.getElementById('privacy-text-input')) return;
+  const localInputIds = [
+    'kb-input',
+    'privacy-text-input',
+    'privacy-text-size',
+    'privacy-minutes-input',
+    'privacy-subtext-input',
+    'apps-search',
+    'ac-input'
+  ];
+  if (localInputIds.includes(e.target?.id)) return;
   if (e.repeat) return;
   if (e.key === 'Backspace') { e.preventDefault(); sendMsg({ type:'keyboard', text:'\b' }); }
   else if (e.key === 'Enter') { sendMsg({ type:'keyboard', text:'\n' }); }
   else if (e.key.length === 1) { sendMsg({ type:'keyboard', text: e.key }); }
 });
-
 
 // ═══════════════════════════════════════════════════════════════════════
 //  APP LAUNCHER
