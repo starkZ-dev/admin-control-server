@@ -21,18 +21,15 @@ const PLACEHOLDER_KEY = 'CMD-00000000';
 const PLACEHOLDER_URL = 'wss://placeholder.invalid';
 const KEY_ALIAS = process.env.KEY_ALIAS || 'remotelink';
 
-// Public URL of this server — Render sets RENDER_EXTERNAL_URL automatically.
 const SERVER_PUBLIC_URL = process.env.RENDER_EXTERNAL_URL ||
                           `http://localhost:${process.env.PORT || 3000}`;
 const SERVER_WS_URL = SERVER_PUBLIC_URL.replace(/^http/, 'ws');
 console.log('🌐 Server public URL:', SERVER_PUBLIC_URL);
 console.log('🌐 Server WS URL:    ', SERVER_WS_URL);
 
-// Cache: masterId -> { path, size, builtAt }
 const apkCache = new Map();
-const CACHE_TTL_MS = 30 * 60 * 1000;   // 30 min — /tmp is ephemeral anyway
+const CACHE_TTL_MS = 30 * 60 * 1000;
 
-// ── Build queue ─────────────────────────────────────────────────────
 let buildQueueTail = Promise.resolve();
 let buildQueueDepth = 0;
 
@@ -51,7 +48,6 @@ function enqueueBuild(fn) {
   return next;
 }
 
-// Keystore lives in env var (base64) — decoded to /tmp at boot
 let KEYSTORE_PATH = null;
 (function initKeystore() {
   try {
@@ -76,7 +72,6 @@ function isValidMasterId(id) {
   return typeof id === 'string' && /^CMD-[A-Z0-9]{8}$/.test(id);
 }
 
-// ── 1. Patch the placeholder key inside the template APK ──────────────
 function patchApk(templatePath, outPath, masterId) {
   return new Promise((resolve, reject) => {
     try {
@@ -109,7 +104,6 @@ function patchApk(templatePath, outPath, masterId) {
   });
 }
 
-// ── 2. Sign the patched APK with uber-apk-signer ─────────────────────
 function signApk(inputApk, outDir) {
   return new Promise((resolve, reject) => {
     if (!KEYSTORE_PATH) return reject(new Error('Keystore not available'));
@@ -149,7 +143,6 @@ function signApk(inputApk, outDir) {
   });
 }
 
-// ── 2b. Replace the inner APK inside the installer wrapper ───────────
 function wrapInstaller(installerPath, innerApkPath, outPath) {
   return new Promise((resolve, reject) => {
     try {
@@ -199,7 +192,6 @@ function findSignedApk(dir) {
   return anyApk ? path.join(dir, anyApk) : null;
 }
 
-// ── 3. Full build pipeline (patch → sign → wrap → sign) ──────────────
 async function buildApkForMaster(masterId) {
   const cached = apkCache.get(masterId);
   if (cached && (Date.now() - cached.builtAt) < CACHE_TTL_MS && fs.existsSync(cached.path)) {
@@ -437,7 +429,6 @@ function readJsonBody(req) {
   });
 }
 
-// init firebase admin
 try {
   const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
   admin.initializeApp({
@@ -458,7 +449,6 @@ const server = http.createServer((req, res) => {
 
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 
-  // ── Serve admin.html ──────────────────────────────────────────────
   if (req.method === 'GET' && (req.url === '/admin' || req.url === '/admin/' || req.url.startsWith('/admin?'))) {
     try {
       const html = fs.readFileSync(path.join(__dirname, 'admin.html'), 'utf8');
@@ -470,7 +460,6 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // ── Serve admin-remote.html ───────────────────────────────────────
   if (req.method === 'GET' && (req.url === '/admin-remote' || req.url.startsWith('/admin-remote?'))) {
     try {
       const html = fs.readFileSync(path.join(__dirname, 'admin-remote.html'), 'utf8');
@@ -482,7 +471,6 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // ── POST /admin-api/login ─────────────────────────────────────────
   if (req.method === 'POST' && req.url === '/admin-api/login') {
     if (!ADMIN_PASSWORD) { res.writeHead(503); return res.end(JSON.stringify({ error: 'Admin not configured' })); }
     const ip = clientIp(req);
@@ -505,7 +493,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // ── POST /admin-api/logout ────────────────────────────────────────
   if (req.method === 'POST' && req.url === '/admin-api/logout') {
     const token = validateToken(req);
     if (token) adminSessions.delete(token);
@@ -513,7 +500,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // ── GET /admin-api/stats ──────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/admin-api/stats') {
     if (!requireAdmin(req, res)) return;
     const now = Date.now();
@@ -539,7 +525,6 @@ const server = http.createServer((req, res) => {
     }));
   }
 
-  // ── GET /admin-api/fleets ─────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/admin-api/fleets') {
     if (!requireAdmin(req, res)) return;
     const out = [];
@@ -565,7 +550,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(out));
   }
 
-  // ── GET /admin-api/devices ────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/admin-api/devices') {
     if (!requireAdmin(req, res)) return;
     const out = [];
@@ -590,7 +574,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(out));
   }
 
-  // ── GET /admin-api/sessions ───────────────────────────────────────
   if (req.method === 'GET' && req.url === '/admin-api/sessions') {
     if (!requireAdmin(req, res)) return;
     const out = [];
@@ -612,14 +595,12 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(out));
   }
 
-  // ── GET /admin-api/logs ───────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/admin-api/logs') {
     if (!requireAdmin(req, res)) return;
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(activityLog.slice().reverse()));
   }
 
-  // ── DELETE /admin-api/devices/:id ─────────────────────────────────
   if (req.method === 'DELETE' && req.url.startsWith('/admin-api/devices/')) {
     if (!requireAdmin(req, res)) return;
     const deviceId = decodeURIComponent(req.url.split('/')[3] || '');
@@ -637,7 +618,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true, removed }));
   }
 
-  // ── DELETE /admin-api/fleets/:id ──────────────────────────────────
   if (req.method === 'DELETE' && req.url.startsWith('/admin-api/fleets/')) {
     if (!requireAdmin(req, res)) return;
     const fleetId = decodeURIComponent(req.url.split('/')[3] || '');
@@ -653,7 +633,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true, devicesRemoved: devices.length }));
   }
 
-  // ── POST /admin-api/sessions/:roomId/kill ─────────────────────────
   if (req.method === 'POST' && req.url.startsWith('/admin-api/sessions/') && req.url.endsWith('/kill')) {
     if (!requireAdmin(req, res)) return;
     const parts = req.url.split('/');
@@ -673,7 +652,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ ok: true }));
   }
 
-  // ── /status ───────────────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/status')) {
     const u = new URL(req.url, 'http://localhost');
     const ids = (u.searchParams.get('ids') || '')
@@ -687,7 +665,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(out));
   }
 
-  // ── /apk-qr/:masterId ─────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/apk-qr/')) {
     const masterId = (req.url.split('/')[2] || '').trim().toUpperCase();
     if (!isValidMasterId(masterId)) {
@@ -702,7 +679,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // ── /apk/:masterId ────────────────────────────────────────────────
   if (req.method === 'GET' && req.url.startsWith('/apk/')) {
     const raw = req.url.split('?')[0];
     let masterId = (raw.split('/')[2] || '').trim().toUpperCase();
@@ -723,8 +699,7 @@ const server = http.createServer((req, res) => {
         const ms = Date.now() - t0;
         console.log(`✅ Built ${masterId} in ${ms}ms — ${(rec.size / 1024 / 1024).toFixed(1)} MB`);
 
-        const stat = fs.statSync(rec.path);
-        const totalSize = stat.size;
+        const totalSize = fs.statSync(rec.path).size;
         const rangeHeader = req.headers.range;
 
         if (rangeHeader) {
@@ -776,7 +751,6 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // ── /fleet/:masterId ──────────────────────────────────────────────
   if (req.url.startsWith('/fleet/')) {
     const masterId = req.url.split('/')[2];
     const devices = fleetDevices[masterId] || [];
@@ -784,7 +758,6 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify(devices));
   }
 
-  // ── DELETE /delete-device/:masterId/:deviceId ─────────────────────
   if (req.method === 'DELETE' && req.url.startsWith('/delete-device/')) {
     const parts = req.url.split('/');
     const masterId = parts[2];
@@ -802,7 +775,6 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // ── Landing page at root ──────────────────────────────────────────
   if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
     try {
       const html = fs.readFileSync(path.join(__dirname, 'landing.html'), 'utf8');
@@ -814,7 +786,6 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // ── Public health ─────────────────────────────────────────────────
   if (req.method === 'GET' && req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify({
@@ -825,7 +796,6 @@ const server = http.createServer((req, res) => {
     }));
   }
 
-  // Fallback
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('RemoteLink Server Running');
 });
@@ -959,7 +929,7 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // ── RENDER — one-shot snapshot relay ──────────────────────────────
+    // RENDER — one-shot snapshot relay
     if (data.type === 'render_request') {
       const room = rooms[currentRoom];
       console.log('Message: render_request from:', currentRole, 'room:', currentRoom);
@@ -1123,8 +1093,20 @@ wss.on('connection', (ws) => {
         rooms[currentRoom].controller.send(JSON.stringify(data));
       }
     }
+    // Host → Controller: WiFi schedule results
+    else if (data.type === 'schedule_wifi_result' || data.type === 'wifi_triggered') {
+      if (rooms[currentRoom]?.controller) {
+        rooms[currentRoom].controller.send(JSON.stringify(data));
+      }
+    }
     // Controller → Host: app launcher requests
     else if (data.type === 'list_apps' || data.type === 'launch_app') {
+      if (rooms[currentRoom]?.host) {
+        rooms[currentRoom].host.send(JSON.stringify(data));
+      }
+    }
+    // Controller → Host: WiFi schedule commands
+    else if (data.type === 'schedule_wifi' || data.type === 'cancel_wifi') {
       if (rooms[currentRoom]?.host) {
         rooms[currentRoom].host.send(JSON.stringify(data));
       }
