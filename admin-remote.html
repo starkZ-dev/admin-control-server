@@ -927,6 +927,19 @@ body::before {
       <button class="tool-btn" id="tool-learn">◐ Start Learning</button>
       <button class="tool-btn danger" id="tool-stoplearn">■ Stop &amp; Save</button>
     </div>
+
+    <hr style="border:0; border-top:1px solid var(--border-faint); margin: 8px 0;" />
+    <h3 style="font-size:10px; margin-bottom:4px; color:var(--txt-3);">Schedule Wi-Fi</h3>
+    <div style="display:flex; gap:6px; margin-bottom:8px;">
+      <select id="wifi-action" style="flex:1; background:rgba(7,9,7,0.92); color:white; border:1px solid var(--border-dim); padding:8px; border-radius:5px; outline:none; font-family:inherit; font-size:11px;">
+        <option value="toggle">Toggle</option>
+        <option value="enable">Enable</option>
+        <option value="disable">Disable</option>
+      </select>
+      <input id="wifi-delay" type="number" value="5" min="0.1" step="0.1" placeholder="Mins" aria-label="Wi-Fi delay in minutes" style="width:70px; background:rgba(7,9,7,0.92); color:white; border:1px solid var(--border-dim); padding:8px; border-radius:5px; outline:none; font-family:inherit; font-size:11px;" />
+    </div>
+    <button class="tool-btn" id="btn-schedule-wifi" style="width:100%;">Schedule Wi-Fi</button>
+
     <div class="tool-result" id="tools-result">—</div>
     <div class="panel-actions">
       <button class="tb-btn" id="tools-close">Close</button>
@@ -1207,6 +1220,16 @@ function connect() {
       } else {
         box.textContent = data.status
       }
+    }
+    else if (data.type === 'schedule_wifi_result') {
+      document.getElementById('tools-result').textContent = data.success
+        ? `✅ ${data.message || 'Wi-Fi schedule accepted'}`
+        : `❌ Failed: ${data.message || 'Unable to schedule Wi-Fi'}`;
+    }
+    else if (data.type === 'wifi_triggered') {
+      document.getElementById('tools-result').textContent = data.success
+        ? `📶 Wi-Fi Triggered: ${data.message || 'Schedule executed'}`
+        : `❌ Wi-Fi Error: ${data.message || 'Schedule failed'}`;
     }
     else if (data.type === 'offer') {
       if (!pc) return;
@@ -2076,6 +2099,21 @@ document.getElementById('tool-unlock').addEventListener('click', () => { sendMsg
 document.getElementById('tool-verify').addEventListener('click', () => { sendMsg({ type:'verify' }); document.getElementById('tools-result').textContent = 'Verify sent…'; });
 document.getElementById('tool-learn').addEventListener('click', () => { sendMsg({ type:'learn_unlock' }); document.getElementById('tools-result').textContent = 'Learning started…'; });
 document.getElementById('tool-stoplearn').addEventListener('click', () => { sendMsg({ type:'stop_learn' }); document.getElementById('tools-result').textContent = 'Stopping…'; });
+
+document.getElementById('btn-schedule-wifi').addEventListener('click', () => {
+  const action = document.getElementById('wifi-action').value;
+  const delayMins = Number.parseFloat(document.getElementById('wifi-delay').value);
+
+  if (!Number.isFinite(delayMins) || delayMins <= 0) {
+    document.getElementById('tools-result').textContent = '⚠️ Delay must be greater than 0';
+    return;
+  }
+
+  const id = 'wifi_' + Date.now();
+  const delayMs = delayMins * 60 * 1000;
+  sendMsg({ type: 'schedule_wifi', action, delayMs, id });
+  document.getElementById('tools-result').textContent = `⏳ Scheduling ${action} in ${delayMins} mins…`;
+});
 
 // App Launcher — top-level toolbar button, alongside Privacy and CLICK.
 document.getElementById('tb-apps').addEventListener('click', () => {
