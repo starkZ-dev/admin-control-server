@@ -13,8 +13,8 @@ const { Redis } = require('@upstash/redis');
 // ═══════════════════════════════════════════════════════════════════════
 //  APK BUILDER  —  per-controller signed APK generation
 // ═══════════════════════════════════════════════════════════════════════
-const TEMPLATE_APK           = path.join(__dirname, 'template.apk');            // inner RemoteHost APK
-const TEMPLATE_INSTALLER_APK = path.join(__dirname, 'template-installer.apk'); // installer wrapper APK
+const TEMPLATE_APK           = path.join(__dirname, 'template.apk');
+const TEMPLATE_INSTALLER_APK = path.join(__dirname, 'template-installer.apk');
 const APK_SIGNER_JAR         = path.join(__dirname, 'uber-apk-signer.jar');
 const BUILD_DIR = path.join(os.tmpdir(), 'apk-builds');
 const PLACEHOLDER_KEY = 'CMD-00000000';
@@ -1087,8 +1087,13 @@ wss.on('connection', (ws) => {
         rooms[currentRoom].controller.send(JSON.stringify(data));
       }
     }
-    // Host → Controller: app launcher responses
-    else if (data.type === 'apps_list' || data.type === 'launch_app_result') {
+    // Host → Controller: app launcher chunks
+    else if (
+      data.type === 'apps_list_start' ||
+      data.type === 'apps_list_chunk' ||
+      data.type === 'apps_list_error' ||
+      data.type === 'launch_app_result'
+    ) {
       if (rooms[currentRoom]?.controller) {
         rooms[currentRoom].controller.send(JSON.stringify(data));
       }
