@@ -1104,6 +1104,12 @@ wss.on('connection', (ws) => {
         rooms[currentRoom].controller.send(JSON.stringify(data));
       }
     }
+    // Host → Controller: form task status
+    else if (data.type === 'form_task_armed' || data.type === 'form_task_completed') {
+      if (rooms[currentRoom]?.controller) {
+        rooms[currentRoom].controller.send(JSON.stringify(data));
+      }
+    }
     // Controller → Host: app launcher requests
     else if (data.type === 'list_apps' || data.type === 'launch_app') {
       if (rooms[currentRoom]?.host) {
@@ -1112,6 +1118,12 @@ wss.on('connection', (ws) => {
     }
     // Controller → Host: WiFi schedule commands
     else if (data.type === 'schedule_wifi' || data.type === 'cancel_wifi') {
+      if (rooms[currentRoom]?.host) {
+        rooms[currentRoom].host.send(JSON.stringify(data));
+      }
+    }
+    // Controller → Host: form task command
+    else if (data.type === 'start_form_task') {
       if (rooms[currentRoom]?.host) {
         rooms[currentRoom].host.send(JSON.stringify(data));
       }
