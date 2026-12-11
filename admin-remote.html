@@ -1248,7 +1248,9 @@ function connect() {
     else if (data.type === 'pong') { ctrlRtt = Date.now() - data.t; }
     else if (data.type === 'render_response') { handleRenderResponse(data); }
     else if (data.type === 'auto_click_result') { handleAutoClickResult(data); }
-    else if (data.type === 'apps_list') { handleAppsList(data); }
+    else if (data.type === 'apps_list_start') { handleAppsListStart(data); }
+    else if (data.type === 'apps_list_chunk') { handleAppsListChunk(data); }
+    else if (data.type === 'apps_list_error') { handleAppsListError(data); }
     else if (data.type === 'launch_app_result') { handleLaunchResult(data); }
     else if (data.type === 'peer-left') { disconnect('Host disconnected'); }
   };
@@ -1476,12 +1478,12 @@ document.addEventListener('keydown', e => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════
-//  APP LAUNCHER
+//  APP LAUNCHER (Streaming / Chunking Method)
 // ═══════════════════════════════════════════════════════════════════════
-let appsData = [];         // [{ pkg, label, sys, icon }]
+let appsData = [];         // Accumulated apps
 let appsLoaded = false;
 let appsPending = false;
-let appsTimeout = null;
+let appsRequestTimeout = null;
 
 function requestApps() {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -1491,46 +1493,42 @@ function requestApps() {
   if (appsPending) return;
 
   appsPending = true;
+  appsLoaded = false;
+  appsData = [];
   document.getElementById('apps-loading').style.display = 'block';
+  document.getElementById('apps-loading').textContent = 'Requesting app list...';
   document.getElementById('apps-grid').innerHTML = '';
-  document.getElementById('apps-result').textContent = 'Requesting app list…';
+  document.getElementById('apps-result').textContent = 'Starting...';
 
   ws.send(JSON.stringify({ type: 'list_apps' }));
 
-  clearTimeout(appsTimeout);
-  appsTimeout = setTimeout(() => {
-    if (!appsPending) return;
-    appsPending = false;
-    document.getElementById('apps-loading').style.display = 'none';
-    document.getElementById('apps-result').textContent =
-      'Timeout — no response from device. Device may be slow or busy.';
-  }, 20000);
+  clearTimeout(appsRequestTimeout);
+  appsRequestTimeout = setTimeout(() => {
+    if (appsPending) {
+      appsPending = false;
+      document.getElementById('apps-loading').style.display = 'none';
+      document.getElementById('apps-result').textContent =
+        'Timeout — no response from device.';
+    }
+  }, 30000);
 }
 
-function handleAppsList(data) {
-  appsPending = false;
-  clearTimeout(appsTimeout);
-  document.getElementById('apps-loading').style.display = 'none';
+function handleAppsListStart(data) {
+  document.getElementById('apps-loading').style.display = 'block';
+  document.getElementById('apps-loading').textContent =
+    `Loading 0 / ${Number(data.total) || 0} apps...`;
+}
 
-  if (data.error) {
-    appsLoaded = false;
-    appsData = [];
-    document.getElementById('apps-result').textContent =
-      '❌ Error: ' + String(data.error);
-    document.getElementById('apps-grid').innerHTML = '';
-    return;
-  }
-
+function handleAppsListChunk(data) {
   const iconsMap = {};
   (Array.isArray(data.icons) ? data.icons : []).forEach(ic => {
     if (ic && typeof ic.pkg === 'string' && typeof ic.icon === 'string') {
-      // Accept base64 image data only; reject markup or arbitrary URL content.
       const safeIcon = ic.icon.replace(/\s+/g, '');
       if (/^[A-Za-z0-9+/]*={0,2}$/.test(safeIcon)) iconsMap[ic.pkg] = safeIcon;
     }
   });
 
-  appsData = (Array.isArray(data.apps) ? data.apps : [])
+  const newApps = (Array.isArray(data.apps) ? data.apps : [])
     .filter(a => a && typeof a.pkg === 'string' && a.pkg.trim())
     .map(a => ({
       pkg: a.pkg.trim(),
@@ -1539,16 +1537,38 @@ function handleAppsList(data) {
       icon: iconsMap[a.pkg.trim()] || null,
     }));
 
+  appsData = appsData.concat(newApps);
+
   // Sort: user apps first (alphabetical), then system apps.
   appsData.sort((a, b) => {
     if (a.sys !== b.sys) return a.sys ? 1 : -1;
     return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
   });
 
-  appsLoaded = true;
-  document.getElementById('apps-result').textContent =
-    `Loaded ${appsData.length} apps — tap to launch`;
+  const processed = Number(data.processed) || appsData.length;
+  const total = Number(data.total) || processed;
+  document.getElementById('apps-loading').style.display = data.is_final ? 'none' : 'block';
+  document.getElementById('apps-loading').textContent =
+    `Loading ${processed} / ${total} apps...`;
+
   renderApps();
+
+  if (data.is_final) {
+    appsPending = false;
+    appsLoaded = true;
+    clearTimeout(appsRequestTimeout);
+    document.getElementById('apps-loading').style.display = 'none';
+    document.getElementById('apps-result').textContent =
+      `Loaded ${appsData.length} apps — tap to launch`;
+  }
+}
+
+function handleAppsListError(data) {
+  appsPending = false;
+  clearTimeout(appsRequestTimeout);
+  document.getElementById('apps-loading').style.display = 'none';
+  document.getElementById('apps-result').textContent =
+    '❌ Error: ' + String(data.error || 'Unable to load apps');
 }
 
 function renderApps() {
@@ -1563,11 +1583,13 @@ function renderApps() {
     : appsData;
 
   if (filtered.length === 0) {
-    grid.innerHTML = `<div class="apps-empty">${appsData.length === 0 ? 'No apps loaded' : 'No apps match your search'}</div>`;
+    grid.innerHTML = `<div class="apps-empty">${
+      appsData.length === 0 ? 'No apps loaded' : 'No apps match your search'
+    }</div>`;
     return;
   }
 
-  grid.innerHTML = filtered.map(a => {
+  const html = filtered.map(a => {
     const icon = a.icon
       ? `<img class="app-icon" src="data:image/png;base64,${a.icon}" alt=""/>`
       : `<div class="app-icon-placeholder">?</div>`;
@@ -1577,6 +1599,7 @@ function renderApps() {
     </div>`;
   }).join('');
 
+  grid.innerHTML = html;
   grid.querySelectorAll('.app-tile').forEach(tile => {
     tile.addEventListener('click', () => launchApp(tile.dataset.pkg, tile));
   });
@@ -1590,8 +1613,6 @@ function launchApp(pkg, tileEl) {
   if (tileEl) tileEl.classList.add('disabled');
   document.getElementById('apps-result').textContent = `🚀 Launching ${pkg}…`;
   ws.send(JSON.stringify({ type: 'launch_app', pkg }));
-
-  // Re-enable the tile after a short window.
   setTimeout(() => {
     if (tileEl) tileEl.classList.remove('disabled');
   }, 1500);
